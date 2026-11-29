@@ -29,6 +29,50 @@ pub(crate) fn database_file_name() -> &'static str {
     }
 }
 
+/// Formats a user-facing startup error message when [`init_database`] fails,
+/// giving explicit paths and recovery guidance instead of letting Tauri panic
+/// with an opaque setup hook failure.
+pub fn format_startup_db_error(err: &DbError, data_dir: &Path) -> String {
+    let db_path = data_dir.join(database_file_name());
+    let logs_dir = data_dir.join("logs");
+
+    if let DbError::Migration(detail) = err {
+        if detail.contains("this migration has been applied but its file is missing") {
+            return format!(
+                "Codeg could not start because the local database contains migration records \
+                 that are missing from this version of Codeg.\n\n\
+                 This usually happens after switching from a preview/branch build or downgrading.\n\n\
+                 Database: {}\n\
+                 Logs: {}\n\n\
+                 How to recover:\n\
+                 1. Install or switch back to the matching/newer version of Codeg, OR\n\
+                 2. Back up the database file above and remove/reset it (or remove only the \
+                 unknown migration rows from `seaql_migrations`) before relaunching.\n\n\
+                 Details: {detail}",
+                db_path.display(),
+                logs_dir.display(),
+            );
+        }
+        return format!(
+            "Codeg failed to migrate its local database.\n\n\
+             Database: {}\n\
+             Logs: {}\n\n\
+             Details: {detail}",
+            db_path.display(),
+            logs_dir.display(),
+        );
+    }
+
+    format!(
+        "Codeg failed to open its local database.\n\n\
+         Database: {}\n\
+         Logs: {}\n\n\
+         Details: {err}",
+        db_path.display(),
+        logs_dir.display(),
+    )
+}
+
 pub async fn init_database(
     app_data_dir: impl AsRef<Path>,
     app_version: &str,
@@ -153,4 +197,31 @@ async fn apply_sqlite_pragmas(conn: &DatabaseConnection) -> Result<(), DbError> 
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_db_error_highlights_missing_migration_recovery() {
+        let err = DbError::Migration(
+            "Custom Error: Migration file of version 'm20261031_000001_prompt_stash' is missing, this migration has been applied but its file is missing"
+                .to_string(),
+        );
+        let msg = format_startup_db_error(&err, Path::new("/tmp/codeg-data"));
+        assert!(msg.contains("missing from this version of Codeg"));
+        assert!(msg.contains(database_file_name()));
+        assert!(msg.contains("seaql_migrations"));
+        assert!(msg.contains("m20261031_000001_prompt_stash"));
+    }
+
+    #[test]
+    fn startup_db_error_formats_generic_io_error() {
+        let err = DbError::Io(std::io::Error::other("disk full"));
+        let msg = format_startup_db_error(&err, Path::new("/tmp/codeg-data"));
+        assert!(msg.contains("failed to open its local database"));
+        assert!(msg.contains(database_file_name()));
+        assert!(msg.contains("disk full"));
+    }
 }

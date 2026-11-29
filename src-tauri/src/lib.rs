@@ -893,7 +893,10 @@ mod tauri_app {
                         effective_data_dir.display()
                     )),
                 };
-                if let Some(message) = refused {
+                fn show_startup_error_and_exit<R: tauri::Runtime>(
+                    app: &tauri::App<R>,
+                    message: String,
+                ) {
                     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                     let handle = app.handle().clone();
                     app.dialog()
@@ -901,15 +904,26 @@ mod tauri_app {
                         .title("Codeg")
                         .kind(MessageDialogKind::Error)
                         .show(move |_| handle.exit(1));
+                }
+
+                if let Some(message) = refused {
+                    show_startup_error_and_exit(app, message);
                     return Ok(());
                 }
 
                 let app_version = env!("CARGO_PKG_VERSION");
-                let database = tauri::async_runtime::block_on(db::init_database(
+                let database = match tauri::async_runtime::block_on(db::init_database(
                     &effective_data_dir,
                     app_version,
-                ))
-                .map_err(|e| e.to_string())?;
+                )) {
+                    Ok(database) => database,
+                    Err(e) => {
+                        tracing::error!("[startup] failed to initialize database: {e}");
+                        let message = db::format_startup_db_error(&e, &effective_data_dir);
+                        show_startup_error_and_exit(app, message);
+                        return Ok(());
+                    }
+                };
                 app.manage(database);
 
                 // The `codeg-cli` startup put first on PATH (`cli_run::shim`),
